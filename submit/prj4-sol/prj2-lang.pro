@@ -50,6 +50,14 @@ arith_factor
 # Lexical considerations:
 # Comments: # to end-of-line
 # Non-trivial tokens (kind != lexeme) are ID and INT.
+# Trivial multi-char tokens are 'lambda', 'if', 'then', 'else',
+# 'let', 'let*', 'letrec', '&&', '||', '<=', '>=', '==', '!='.
+# All other tokens are trivial single char tokens
+
+  
+# Lexical considerations:
+# Comments: # to end-of-line
+# Non-trivial tokens (kind != lexeme) are ID and INT.
 # Trivial multi-char tokens are 'lambda', 'if', 'in', 'then', 'else',
 # 'let', 'let*', 'letrec', '&&', '||', '<=', '>=', '==', '!='.
 # All other tokens are trivial single char tokens
@@ -85,21 +93,115 @@ expr
   | logical_expr
   ;
 lambda_expr
-  : 'lambda' '(' id_list  ')' expr
+  : 'lambda' '(' id_list ')' expr
   ;
+
+#replace optional list with empty alternative
 id_list
   : ID id_list1
   | #empty
   ;
+
+# replace repeated comman with right recursion and empty alternative
 id_list1
-  : ',' ID id_list1		
+  : ',' ID id_list1
   | #empty
   ;
+
 if_expr
   : 'if' expr 'then' expr 'else' expr
   ;
+let_expr
+  : let_kind def def_list 'in' expr
+  ;
 
-TODO: add remaining grammar rules
+let_kind
+  : 'let'
+  | 'let*'
+  | 'letrec'
+  ;
+
+#zero or more additional def, right recursion
+def_list
+  : def def_list
+  | #empty
+  ;
+
+def
+  : ID '=' expr
+  ;
+# recursive non-terminal
+logical_expr
+  : not_expr logical_expr_rest
+  ;
+
+# replace repetition with right recursion
+logical_expr_rest
+  : '&&' not_expr logical_expr_rest
+  | '||' not_expr logical_expr_rest
+  | #empty
+  ;
+
+# no transformation needed already right recursive
+not_expr
+  : '!' not_expr
+  | rel_expr
+  ;
+
+# replace (?) with non-terminal containing empty
+rel_expr
+  : arith_expr rel_expr_rest
+  ;
+rel_expr_rest
+  : '<' arith_expr
+  | '<=' arith_expr
+  | '>' arith_expr
+  | '>=' arith_expr
+  | '==' arith_expr
+  | '!=' arith_expr
+  | #empty
+  ;
+
+arith_expr
+  : arith_term arith_expr_rest
+  ;
+
+arith_expr_rest
+  : '+' arith_term arith_expr_rest
+  | '-' arith_term arith_expr_rest
+  | #empty
+  ;
+
+arith_term
+  : arith_factor arith_term_rest
+  ;
+
+arith_term_rest
+  : '*' arith_term arith_term_rest
+  | '/' arith_term arith_term_rest
+  | '%' arith_term arith_term_rest
+  | #empty
+  ;
+
+# replace with separate alternatives for id and func application
+arith_factor
+  : '-' arith_factor
+  | ID '(' expr_list ')'
+  | INT
+  | '(' expr ')'
+  ;
+
+# same structure as id_list
+expr_list
+  : expr expr_list1
+  | #empty
+  ;
+
+# replace repeated comma with right recursion
+expr_list1
+  : ',' expr expr_list1
+  | #empty
+  ;
 
 */
 
@@ -127,15 +229,35 @@ expr(E) --> if_expr(E).
 expr(E) --> let_expr(E).
 expr(E) --> logical_expr(E).
 
-% temporary rule which you keep adjusting to allow building the parser
-% from the bottom-up, allowing incremental testing (see hints).
-%
-% expr(E) --> arith_factor(E).
+/***************************** Let expr **********************************/
+let_expr(let(LetKind, [Def|Defs], E)) -->
+    let_kind(LetKind),
+    def(Def),
+    def_list(Defs),
+    [tok(in, _)],
+    expr(E).
+    
+let_kind(parallel) -->
+    [tok(let, _)].
 
-% temporary placeholders
-let_expr(_E) --> ['TODO'].
-logical_expr(_E) --> ['TODO'].
+let_kind(sequential) -->
+    [tok('let*', _)].
 
+let_kind(recursive) -->
+    [tok(letrec, _)].
+
+%recursively construct list of definitions, each parsed definition is added to head of list
+def_list([Def|Defs]) -->
+    def(Def),
+    def_list(Defs).
+% no more additional definitions
+def_list([]) --> [].
+
+% definition consists of identifier, equal sign, and expression
+def(def(Id, E)) -->
+    [tok(id, IdStr), tok('=', _)],
+    { atom_string(Id, IdStr)},
+    expr(E).
 lambda_expr(lambda(Ids, E)) -->
     [ tok(lambda, _), tok('(', _) ], id_list(Ids), [ tok(')', _) ], expr(E).
 
@@ -153,8 +275,172 @@ if_expr(if(Cond, Then, Else)) -->
     [ tok(then, _) ], expr(Then),
     [ tok(else, _) ], expr(Else).
 
-% TODO: add remaining DCG rules
+/**************************** Arithmetic ********************************/
+% unary minus
+arith_factor(op2('-', int(0), F)) -->
+    [tok('-', _)],
+    arith_factor(F).
 
+% identifier followed by parenthesis is a function application
+arith_factor(app(Name,Args)) -->
+    [tok(id, NameStr), tok('(', _)],
+    {atom_string(Name, NameStr)},
+    expr_list(Args),
+    [tok(')', _)].
+
+% identifier without parentheses becomes an id AST
+arith_factor(id(Id)) -->
+    [tok(id, IdStr)],
+    {atom_string(Id, IdStr)}.
+
+% convert integer lexeme from a string into a number
+arith_factor(int(Value)) -->
+    [tok(int, IntStr)],
+    {number_string(Value, IntStr)}.
+
+%parentheses group expression, here return ast of inner expression
+arith_factor(E) -->
+    [tok('(', _)],
+    expr(E),
+    [tok(')', _)].
+
+/**************************** Expression List ********************************/
+% parse first argument as an expressoin using recursion to parse comma separated arguments
+expr_list([E|Es]) -->
+    expr(E),
+    expr_list1(Es).
+
+% function application can have zero arguments
+expr_list([]) --> [].
+
+% match comma followed by another expression
+expr_list1([E|Es]) -->
+    [tok(',', _)],
+    expr(E),
+    expr_list1(Es).
+
+% no arguments remain
+expr_list1([]) --> [].
+
+/**************************** Arithmetic term ********************************/
+% parse first arithmetic factor
+arith_term(T) -->
+    arith_factor(F),
+    arith_term_rest(F, T).
+
+% match multiplication and parse next factor
+% recursively process remaining operators
+arith_term_rest(F, T) -->
+    [tok('*', _)],
+    arith_factor(F1),
+    arith_term_rest(op2('*', F, F1), T).
+
+% handle division using same technique
+arith_term_rest(F, T) -->
+    [tok('/', _)],
+    arith_factor(F1),
+    arith_term_rest(op2('/', F, F1), T).
+
+% handle the modulo
+arith_term_rest(F, T) -->
+    [tok('%', _)],
+    arith_factor(F1),
+    arith_term_rest(op2('%', F, F1), T).
+
+% no more operators so ast is final result
+arith_term_rest(F, F) --> [].
+
+/**************************** Arithmetic expression ********************************/
+%parse first arithmetic term
+arith_expr(E) -->
+    arith_term(T),
+    arith_expr_rest(T,E).
+
+% match addition and parse next term - similar to before
+arith_expr_rest(T, E) -->
+    [tok('+', _)],
+    arith_term(T1),
+    arith_expr_rest(op2('+',T, T1), E).
+
+% match subtraction and parse next term
+arith_expr_rest(T, E) -->
+    [tok('-', _)],
+    arith_term(T1),
+    arith_expr_rest(op2('-',T, T1), E).
+
+% no other operators just return ast
+arith_expr_rest(T, T) --> [].
+
+/**************************** relation expr ********************************/
+% parse left arith expr
+rel_expr(E) -->
+  arith_expr(A),
+  rel_expr_rest(A, E).
+
+% less than supported by Evaluator
+rel_expr_rest(A, op2('<', A, B)) -->
+  [tok('<', _)],
+  arith_expr(B).
+
+% greater than is equivalent to less than but reversed b and A
+rel_expr_rest(A, op2('<', B, A)) -->
+  [tok('>', _)],
+  arith_expr(B).
+
+% A <= B is A < B or A == B
+rel_expr_rest(A, if(op2('<', A, B), int(1), if(op2('==', A, B), int(1), int(0)))) -->
+  [tok('<=', _)],
+  arith_expr(B).
+
+% A >= B is B < A or A == B
+rel_expr_rest(A, if(op2('<', B, A), int(1), if(op2('==', B, A), int(1), int(0)))) -->
+  [tok('>=', _)],
+  arith_expr(B).
+
+% equality is supported
+rel_expr_rest(A, op2('==', A, B)) -->
+  [tok('==', _)],
+  arith_expr(B).
+
+% inequality is negation of equality
+rel_expr_rest(A, if(op2('==', A, B), int(0), int(1))) -->
+  [tok('!=', _)],
+  arith_expr(B).
+
+%no relational op just return the AST
+rel_expr_rest(A, A) --> [].
+
+/**************************** not expr ********************************/
+% if operand is non zero return 0 else return 1
+not_expr(if(E, int(0), int(1))) -->
+  [tok('!', _)],
+  not_expr(E).
+
+% no logical not operator is present
+not_expr(E) -->
+  rel_expr(E).
+
+/**************************** logical expr ********************************/
+% parse first not expression
+logical_expr(E) -->
+  not_expr(N),
+  logical_expr_rest(N, E).
+
+% normalize logical and using nested if
+% n is false return 0 without evaluating N1
+logical_expr_rest(N, E) -->
+  [tok('&&', _)],
+  not_expr(N1),
+  logical_expr_rest(if(N, if(N1, int(1), int(0)), int(0)), E).
+
+% normalize logical or like we did with the and
+logical_expr_rest(N, E) -->
+  [tok('||', _)],
+  not_expr(N1),
+  logical_expr_rest(if(N, int(1), if(N1, int(1), int(0))), E).
+
+  % no additional operators just return AST
+  logical_expr_rest(N, N) --> [].
 
 /**************************** Evaluator ********************************/
 
